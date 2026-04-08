@@ -8,6 +8,7 @@ from discord.ui import UserSelect
 import random
 from supabase import create_client, Client
 import re
+from datetime import timedelta
 
 load_dotenv()
 
@@ -37,7 +38,6 @@ def parse_txt_file(filename):
         words = [word.strip() for word in words if word.strip()]
         return words
 
-words = []
 try:
     words = parse_txt_file("wordlist_private.txt")
 except:
@@ -103,14 +103,14 @@ class MyView(discord.ui.View):
             try:
                 await user.create_dm()
             except discord.Forbidden:
-                invalids.append(user.name)
+                invalids.append(user.display_name)
 
             thisvalid = False
             for guild in bot.guilds:
                 if guild.get_member(user.id) is not None:
                     thisvalid = True
             if not thisvalid:
-                invalids.append(user.name)
+                invalids.append(user.display_name)
         
         if len(invalids) > 0:
             if len(invalids) == 2:
@@ -124,7 +124,7 @@ class MyView(discord.ui.View):
             return
         
         if mystery:
-            await interaction.followup.send(f"""A mystery game has started with {self.minimum} to {self.maximum} chameleons
+            await interaction.followup.send(f"""{interaction.user.display_name} has started a *👻 mystery game 👻* with {self.minimum} to {self.maximum} chameleons
 Order: {all_mentions}""")
         else:
             if count > 1:
@@ -132,7 +132,7 @@ Order: {all_mentions}""")
             else:
                 thing = "chameleon"
             
-            await interaction.followup.send(f"""A new game has started with {count} {thing}
+            await interaction.followup.send(f"""{interaction.user.display_name} has started a new game with {count} {thing}
 Order: {all_mentions}""")
             
         word = random.choice(words)
@@ -154,10 +154,12 @@ Order: {all_mentions}""")
                     prefix = "a"
                 else:
                     prefix = "the"
-                await user.send(f"""You are {prefix} chameleon 🦎
+                await user.send(f"""__**{interaction.user.display_name}'s game**__
+You are {prefix} chameleon 🦎
 Game status: **ongoing**""")
             else:
-                await user.send(f"""The word is: {word}
+                await user.send(f"""__**{interaction.user.display_name}'s game**__
+The word is: {word}
 Game status: **ongoing**""")
             
             try:
@@ -229,7 +231,7 @@ class StartGroup(app_commands.Group, name="start"):
             await interaction.response.send_message("You must end your current game before hosting a new one!",ephemeral=True)
             return
 
-        await interaction.response.send_message(f"Selecting players for chameleon game... ({minimum} to {maximum} players)",view=MyView(chameleon_count=None,minimum=minimum,maximum=maximum),ephemeral=True)
+        await interaction.response.send_message(f"Selecting players for chameleon game... ({minimum} to {maximum} chameleons)",view=MyView(chameleon_count=None,minimum=minimum,maximum=maximum),ephemeral=True)
 
 # @app_commands.guilds(discord.Object(id=guild.id))
 @app_commands.allowed_installs(users=True)
@@ -239,7 +241,7 @@ class EndGroup(app_commands.Group, name="end"):
     async def end_command(self, interaction: discord.Interaction):
         response = (
             supabase.table("games")
-            .select("id, word")
+            .select("id, word, poll_id")
             .eq("host", interaction.user.id)
             .execute()
         )
@@ -252,6 +254,7 @@ class EndGroup(app_commands.Group, name="end"):
 
         gameid = response.data[0]['id']
         word = response.data[0]['word']
+        poll_id = response.data[0]['poll_id']
 
         response = (
             supabase.table("users")
@@ -313,10 +316,130 @@ class EndGroup(app_commands.Group, name="end"):
                         new_text = message.content.replace("\nGame status: **ongoing**","\nGame status: **ENDED**")
                         await message.edit(content=new_text)
                         break
+        
+        if poll_id:
+            message = await interaction.channel.fetch_message(int(poll_id))
+
+            if not message.poll:            
+                return
+            
+            await message.end_poll()
+
+# @app_commands.guilds(discord.Object(id=guild.id))
+@app_commands.allowed_installs(users=True)
+@app_commands.allowed_contexts(private_channels=True)
+class PollGroup(app_commands.Group, name="poll"):
+    @app_commands.command(name="create", description="Create a poll to vote out the chameleon.")
+    @app_commands.describe(hours="Duration voting poll is open")
+    async def pollcreate_command(self, interaction: discord.Interaction, hours: int = 24):
+        if hours <= 0:
+            await interaction.response.send_message("Duration must be at least 1 hour.",ephemeral=True)
+            return
+        
+        if hours > 168:
+            await interaction.response.send_message("Duration must be lower than 168 hours (1 week).",ephemeral=True)
+            return
+        
+        response = (
+            supabase.table("games")
+            .select("id, poll_id")
+            .eq("host", interaction.user.id)
+            .execute()
+        )
+
+        if not response.data:
+            await interaction.response.send_message("You can't create a poll if you're not hosting a game!",ephemeral=True)
+            return
+        
+        gameid = response.data[0]['id']
+        poll_id = response.data[0]['poll_id']
+
+        if poll_id:
+            await interaction.response.send_message("You already created a poll for this game. Use /poll close before creating a new poll.",ephemeral=True)
+            return
+        
+        await interaction.response.defer()
+
+        my_poll = discord.Poll(
+            question="Who's the chameleon? 🦎", 
+            duration=timedelta(hours=hours)
+        )
+
+        response = (
+            supabase.table("users")
+            .select("userid")
+            .eq("gameid", gameid)
+            .execute()
+        )
+        
+        if len(response.data) > 10:
+            await interaction.followup.send("Can't create a poll with more than 10 choices! (Too many players)")
+            return
+        
+        for entry in response.data:
+            userid = entry['userid']
+            user = bot.get_user(userid)
+            if not user:
+                user = await bot.fetch_user(userid)
+            my_poll.add_answer(text=user.display_name)
+
+        await interaction.followup.send(poll=my_poll)
+
+        message = await interaction.original_response()
+
+        response = (
+            supabase.table("games")
+            .update({"poll_id": message.id})
+            .eq("id", gameid)
+            .execute()
+        )
+    
+    @app_commands.command(name="close", description="Close an existing voting poll.")
+    async def closepoll_command(self, interaction: discord.Interaction):
+        response = (
+            supabase.table("games")
+            .select("id, poll_id")
+            .eq("host", interaction.user.id)
+            .execute()
+        )
+
+        if not response.data:
+            await interaction.response.send_message("No existing poll to close.",ephemeral=True)
+            return
+        
+        gameid = response.data[0]['id']
+        poll_id = response.data[0]['poll_id']
+
+        if not poll_id:
+            await interaction.response.send_message("No existing poll to close.",ephemeral=True)
+            return
+        
+        try:
+            message = await interaction.channel.fetch_message(int(poll_id))
+        except:
+            await interaction.response.send_message("An error occurred.", ephemeral=True)
+            return
+
+        if not message.poll:            
+            await interaction.response.send_message("An error occurred.", ephemeral=True)
+            return
+        
+        await message.end_poll()
+
+        response = (
+            supabase.table("games")
+            .update({"poll_id": None})
+            .eq("id", gameid)
+            .execute()
+        )
+
+        await interaction.response.send_message("Poll closed.", ephemeral=True)
+        await interaction.delete_original_response()
 
 
 bot.tree.add_command(StartGroup())
 bot.tree.add_command(EndGroup())
+bot.tree.add_command(PollGroup())
 
 @bot.command()
 @commands.is_owner()
