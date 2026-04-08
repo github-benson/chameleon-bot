@@ -19,7 +19,7 @@ supabase: Client = create_client(url, key)
 
 handler = logging.FileHandler(filename='discord.log',encoding='utf-8',mode='w')
 intents = discord.Intents.default()
-# intents.message_content = True
+intents.message_content = True
 intents.members = True
 
 bot = commands.Bot(command_prefix='/',intents=intents)
@@ -98,6 +98,31 @@ class MyView(discord.ui.View):
         
         all_mentions = ', '.join([member.mention for member in players])     
 
+        invalids = []
+        for user in players:
+            try:
+                await user.create_dm()
+            except discord.Forbidden:
+                invalids.append(user.name)
+
+            thisvalid = False
+            for guild in bot.guilds:
+                if guild.get_member(user.id) is not None:
+                    thisvalid = True
+            if not thisvalid:
+                invalids.append(user.name)
+        
+        if len(invalids) > 0:
+            if len(invalids) == 2:
+                result = invalids[0] + " and " + invalids[1]
+            elif len(invalids) > 1:
+                result = ", ".join(invalids[:-1]) + ", and " + invalids[-1]
+            else:
+                result = invalids[0]
+            
+            await interaction.followup.send(f"{result} cannot be dm'd by the bot (The bot does not share guilds with them, or the user's dms are closed).",ephemeral=True)
+            return
+        
         if mystery:
             await interaction.followup.send(f"""A mystery game has started with {self.minimum} to {self.maximum} chameleons
 Order: {all_mentions}""")
@@ -121,6 +146,7 @@ Order: {all_mentions}""")
         gameid = response.data[0]['id']
 
         chameleon = random.sample(players, count)
+        
         for user in players:
             is_chameleon = (user in chameleon)
             if is_chameleon:
@@ -148,7 +174,9 @@ Game status: **ongoing**""")
         await interaction.response.defer()
         await interaction.delete_original_response()
 
-@app_commands.guilds(discord.Object(id=guild.id))
+# @app_commands.guilds(discord.Object(id=guild.id))
+@app_commands.allowed_installs(users=True)
+@app_commands.allowed_contexts(private_channels=True)
 class StartGroup(app_commands.Group, name="start"):
     @app_commands.command(name="game", description="Start Chameleon game on Discord.")
     @app_commands.describe(chameleon_count="Number of chameleons in the game (1-5)")
@@ -203,7 +231,9 @@ class StartGroup(app_commands.Group, name="start"):
 
         await interaction.response.send_message(f"Selecting players for chameleon game... ({minimum} to {maximum} players)",view=MyView(chameleon_count=None,minimum=minimum,maximum=maximum),ephemeral=True)
 
-@app_commands.guilds(discord.Object(id=guild.id))
+# @app_commands.guilds(discord.Object(id=guild.id))
+@app_commands.allowed_installs(users=True)
+@app_commands.allowed_contexts(private_channels=True)
 class EndGroup(app_commands.Group, name="end"):
     @app_commands.command(name="game", description="End an existing Chameleon game.")
     async def end_command(self, interaction: discord.Interaction):
@@ -287,5 +317,15 @@ class EndGroup(app_commands.Group, name="end"):
 
 bot.tree.add_command(StartGroup())
 bot.tree.add_command(EndGroup())
+
+@bot.command()
+@commands.is_owner()
+async def sync(ctx):
+    await ctx.send(f"Syncing...")
+    try:
+        synced = await bot.tree.sync()
+        await ctx.send(f"Synced {len(synced)} commands.")
+    except Exception as e:
+        print(f"Error syncing commands: {e}")
 
 bot.run(token, log_handler=handler, log_level=logging.DEBUG)
