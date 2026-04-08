@@ -1,4 +1,5 @@
 import discord
+from discord import app_commands
 from discord.ext import commands
 import logging
 from dotenv import load_dotenv
@@ -53,31 +54,62 @@ async def on_ready():
         print(f"Error syncing commands: {e}")
 
 class MyView(discord.ui.View):
-    def __init__(self):
+    def __init__(self, chameleon_count, minimum=int, maximum=int):
         super().__init__()
         self.selected_players = None
+        self.chameleon_count = chameleon_count
+        self.minimum = minimum
+        self.maximum = maximum
 
     @discord.ui.select(cls=UserSelect, min_values=1, max_values=25, placeholder="Select players")
     async def select_callback(self, interaction, select):
         self.selected_players = select.values
         await interaction.response.defer()
 
-    @discord.ui.button(label="Start with players!", style=discord.ButtonStyle.primary)
-    async def button_callback(self, interaction, button):        
+    @discord.ui.button(label="Start the game!", style=discord.ButtonStyle.primary)
+    async def start_callback(self, interaction, button):        
         players = self.selected_players
         random.shuffle(players)
 
-        if len(players) < 2:
-            await interaction.response.send_message("Please select at least 2 players.", ephemeral=True)
+        if len(players) < 3:
+            await interaction.response.send_message("Please select at least 3 players.", ephemeral=True)
+            return
+        
+        if self.chameleon_count:
+            mystery = False
+            count = self.chameleon_count
+            if self.chameleon_count > len(players) - self.chameleon_count:
+                await interaction.response.send_message("You can't have more chameleons than non-chameleons.", ephemeral=True)
+                return
+        else:
+            mystery = True
+            count = random.randint(self.minimum,self.maximum)
+            if self.maximum > len(players) - self.maximum:
+                await interaction.response.send_message("You can't have more chameleons than non-chameleons.", ephemeral=True)
+                return 
+        
+        for user in players:
+            if user.bot:
+                await interaction.response.send_message("Do not include bots in selected players.", ephemeral=True)
+                return
 
         await interaction.response.defer()
         await interaction.delete_original_response()
         
         all_mentions = ', '.join([member.mention for member in players])     
 
-        await interaction.followup.send(f"""A new game has started!
+        if mystery:
+            await interaction.followup.send(f"""A mystery game has started with {self.minimum} to {self.maximum} chameleons
 Order: {all_mentions}""")
-        
+        else:
+            if count > 1:
+                thing = "chameleons"
+            else:
+                thing = "chameleon"
+            
+            await interaction.followup.send(f"""A new game has started with {count} {thing}
+Order: {all_mentions}""")
+            
         word = random.choice(words)
 
         response = (
@@ -88,12 +120,15 @@ Order: {all_mentions}""")
 
         gameid = response.data[0]['id']
 
-        chameleon = random.randint(0, len(players)-1)
-        for i,user in enumerate(players):
-            is_chameleon = False
-            if i == chameleon:
-                is_chameleon = True
-                await user.send(f"""You are the chameleon 🦎
+        chameleon = random.sample(players, count)
+        for user in players:
+            is_chameleon = (user in chameleon)
+            if is_chameleon:
+                if count > 1 or mystery:
+                    prefix = "a"
+                else:
+                    prefix = "the"
+                await user.send(f"""You are {prefix} chameleon 🦎
 Game status: **ongoing**""")
             else:
                 await user.send(f"""The word is: {word}
@@ -107,93 +142,150 @@ Game status: **ongoing**""")
                 )
             except Exception as e:
                 print(f"An error occurred: {e}")
-
-@bot.tree.command(name="start", description="Start Chameleon game on Discord.", guild=guild)
-async def start_command(interaction: discord.Interaction):
-    response = (
-        supabase.table("games")
-        .select("id, word")
-        .eq("host", interaction.user.id)
-        .execute()
-    )
-
-    if response.data:
-        await interaction.response.send_message("You must end your current game before hosting a new one!",ephemeral=True)
-        return
-
-    await interaction.response.send_message(view=MyView(),ephemeral=True)
-
-@bot.tree.command(name="end", description="End an existing Chameleon game.", guild=guild)
-async def end_command(interaction: discord.Interaction):
-    response = (
-        supabase.table("games")
-        .select("id, word")
-        .eq("host", interaction.user.id)
-        .execute()
-    )
-
-    if not response.data:
-        await interaction.response.send_message("You are not currently hosting an ongoing game!",ephemeral=True)
-        return
-
-    gameid = response.data[0]['id']
-    word = response.data[0]['word']
-
-    response = (
-        supabase.table("users")
-        .select("userid, is_chameleon")
-        .eq("gameid", gameid)
-        .execute()
-    )
     
-    users = []
-    chameleon = {}
+    @discord.ui.button(label="Cancel", style=discord.ButtonStyle.danger)
+    async def cancel_callback(self, interaction, button):
+        await interaction.response.defer()
+        await interaction.delete_original_response()
 
-    try:
-        for entry in response.data:
-            userid = entry['userid']
-            is_chameleon = entry['is_chameleon']
-
-            user = bot.get_user(userid)
-            if not user:
-                user = await bot.fetch_user(userid)
-            if user:
-                users.append(user)
-
-                if is_chameleon:
-                    chameleon = user
-    except Exception as e:
-        print({e})
-
-    chameleon_mention = chameleon.mention or "error"
-    
-    phrase = random.choice(["Turns out","Woah!","Looks like","Haha, fair dinkums!","Would you look at that...","I'm speechless...","Well, well, well...","Huh,","Indeed,"])
-    await interaction.response.send_message(f"""Game ended! The word was: {word}
-{phrase} {chameleon_mention} was the chameleon! 🦎🦎""")
-    
-    response = (
-        supabase.table("games")
-        .delete()
-        .eq("id", gameid)
-        .execute()
-    )
-
-    response = (
-        supabase.table("users")
-        .delete()
-        .eq("gameid", gameid)
-        .execute()
-    )
-
-    for user in users:
-        dm_channel = user.dm_channel
+@app_commands.guilds(discord.Object(id=guild.id))
+class StartGroup(app_commands.Group, name="start"):
+    @app_commands.command(name="game", description="Start Chameleon game on Discord.")
+    @app_commands.describe(chameleon_count="Number of chameleons in the game (1-5)")
+    async def startgame_command(self, interaction: discord.Interaction, chameleon_count: int = 1):
+        if chameleon_count > 5:
+            await interaction.response.send_message("Woah there! That's too many cold-blooded reptiles!",ephemeral=True)
+            return
         
-        if dm_channel:
-            async for message in dm_channel.history(limit=50):
-                if message.author == interaction.client.user:
-                    new_text = message.content.replace("\nGame status: **ongoing**","\nGame status: **ENDED**")
-                    await message.edit(content=new_text)
-                    break
+        if chameleon_count <= 0:
+            await interaction.response.send_message(f"What? You can't have... {chameleon_count} chameleons...?",ephemeral=True)
+            return
 
+        response = (
+            supabase.table("games")
+            .select("id")
+            .eq("host", interaction.user.id)
+            .execute()
+        )
+
+        if response.data:
+            await interaction.response.send_message("You must end your current game before hosting a new one!",ephemeral=True)
+            return
+
+        await interaction.response.send_message(f"Selecting players for a {chameleon_count}-chameleon game...",view=MyView(chameleon_count=chameleon_count),ephemeral=True)
+
+    @app_commands.command(name="mystery-game", description="Start a game with a mystery number of chameleons.")
+    @app_commands.describe(minimum="Minimum number of chameleons")
+    @app_commands.describe(maximum="Maximum number of chameleons")
+    async def startmysterygame_command(self, interaction: discord.Interaction, minimum: int, maximum: int):
+        if maximum <= minimum:
+            await interaction.response.send_message("Minimum must be lower than the maximum.",ephemeral=True)
+            return
+        
+        if maximum > 5:
+            await interaction.response.send_message("Maximum must be lower than 5.",ephemeral=True)
+            return
+
+        if minimum <= 0 or maximum <= 0:
+            await interaction.response.send_message("You can't do that.",ephemeral=True)
+            return
+
+        response = (
+            supabase.table("games")
+            .select("id")
+            .eq("host", interaction.user.id)
+            .execute()
+        )
+
+        if response.data:
+            await interaction.response.send_message("You must end your current game before hosting a new one!",ephemeral=True)
+            return
+
+        await interaction.response.send_message(f"Selecting players for chameleon game... ({minimum} to {maximum} players)",view=MyView(chameleon_count=None,minimum=minimum,maximum=maximum),ephemeral=True)
+
+@app_commands.guilds(discord.Object(id=guild.id))
+class EndGroup(app_commands.Group, name="end"):
+    @app_commands.command(name="game", description="End an existing Chameleon game.")
+    async def end_command(self, interaction: discord.Interaction):
+        response = (
+            supabase.table("games")
+            .select("id, word")
+            .eq("host", interaction.user.id)
+            .execute()
+        )
+
+        if not response.data:
+            await interaction.response.send_message("You are not currently hosting an ongoing game!",ephemeral=True)
+            return
+        
+        await interaction.response.defer()
+
+        gameid = response.data[0]['id']
+        word = response.data[0]['word']
+
+        response = (
+            supabase.table("users")
+            .select("userid, is_chameleon")
+            .eq("gameid", gameid)
+            .execute()
+        )
+        
+        users = []
+        chameleon_mentions = []
+
+        try:
+            for entry in response.data:
+                userid = entry['userid']
+                is_chameleon = entry['is_chameleon']
+
+                user = bot.get_user(userid)
+                if not user:
+                    user = await bot.fetch_user(userid)
+                if user:
+                    users.append(user)
+
+                    if is_chameleon:
+                        chameleon_mentions.append(user.mention)
+        except Exception as e:
+            print({e})
+
+        if len(chameleon_mentions) == 2:
+            result = chameleon_mentions[0] + " and " + chameleon_mentions[1] + " were the chameleons!"
+        elif len(chameleon_mentions) > 1:
+            result = ", ".join(chameleon_mentions[:-1]) + ", and " + chameleon_mentions[-1] + " were the chameleons!"
+        else:
+            result = chameleon_mentions[0] + " was the chameleon!"
+
+        phrase = random.choice(["Turns out","Woah!","Looks like","Haha, fair dinkums!","Would you look at that...","I'm speechless...","Well, well, well...","Huh,","Indeed,"])
+        await interaction.followup.send(f"""Game ended! The word was: {word}
+{phrase} {result} 🦎🦎""")
+
+        response = (
+            supabase.table("games")
+            .delete()
+            .eq("id", gameid)
+            .execute()
+        )
+
+        response = (
+            supabase.table("users")
+            .delete()
+            .eq("gameid", gameid)
+            .execute()
+        )
+
+        for user in users:
+            dm_channel = user.dm_channel
+            
+            if dm_channel:
+                async for message in dm_channel.history(limit=50):
+                    if message.author == interaction.client.user:
+                        new_text = message.content.replace("\nGame status: **ongoing**","\nGame status: **ENDED**")
+                        await message.edit(content=new_text)
+                        break
+
+
+bot.tree.add_command(StartGroup())
+bot.tree.add_command(EndGroup())
 
 bot.run(token, log_handler=handler, log_level=logging.DEBUG)
