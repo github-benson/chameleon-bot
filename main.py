@@ -43,6 +43,8 @@ try:
 except:
     words = parse_txt_file("wordlist_example.txt")
 
+turn_phrases = ["you're up!","your go!","it's time!","👏 go go go!", "let's get this moving!","your word!","your turn!","what's your word?"]
+
 @bot.event
 async def on_ready():
     print(f"We are ready to go in, {bot.user.name}")
@@ -54,9 +56,10 @@ async def on_ready():
         print(f"Error syncing commands: {e}")
 
 class MyView(discord.ui.View):
-    def __init__(self, chameleon_count, minimum=int, maximum=int):
+    def __init__(self, rounds=int, chameleon_count=int|None, minimum=int, maximum=int):
         super().__init__()
         self.selected_players = None
+        self.rounds = rounds
         self.chameleon_count = chameleon_count
         self.minimum = minimum
         self.maximum = maximum
@@ -120,12 +123,29 @@ class MyView(discord.ui.View):
             else:
                 result = invalids[0]
             
-            await interaction.followup.send(f"{result} cannot be dm'd by the bot (The bot does not share guilds with them, or the user's dms are closed).",ephemeral=True)
+            await interaction.followup.send(f"{result} cannot be dm'd by the bot. (The bot does not share servers with them, or the user's dms are closed.)",ephemeral=True)
             return
         
+        word = random.choice(words)
+
+        response = (
+            supabase.table("games")
+            .insert({"host": interaction.user.id, "word": word, "round": 1, "total_rounds": self.rounds, "turn": players[0].id})
+            .execute()
+        )
+
+        gameid = response.data[0]['id']
+
         if mystery:
             await interaction.followup.send(f"""{interaction.user.display_name} has started a *👻 mystery game 👻* with {self.minimum} to {self.maximum} chameleons
-Order: {all_mentions}""")
+Order of play: {all_mentions}
+-# GameID: {gameid}
+
+===============
+# Round 1/{self.rounds}
+===============
+
+{players[0].mention}, {random.choice(turn_phrases)}""")
         else:
             if count > 1:
                 thing = "chameleons"
@@ -133,17 +153,14 @@ Order: {all_mentions}""")
                 thing = "chameleon"
             
             await interaction.followup.send(f"""{interaction.user.display_name} has started a new game with {count} {thing}
-Order: {all_mentions}""")
-            
-        word = random.choice(words)
+Order of play: {all_mentions}
+-# GameID: {gameid}
 
-        response = (
-            supabase.table("games")
-            .insert({"host": interaction.user.id, "word": word})
-            .execute()
-        )
+===============
+# Round 1/{self.rounds}
+===============
 
-        gameid = response.data[0]['id']
+{players[0].mention}, {random.choice(turn_phrases)}""")
 
         chameleon = random.sample(players, count)
         
@@ -154,18 +171,18 @@ Order: {all_mentions}""")
                     prefix = "a"
                 else:
                     prefix = "the"
-                await user.send(f"""__**{interaction.user.display_name}'s game**__
+                dm = await user.send(f"""__**{interaction.user.display_name}'s game**__
 You are {prefix} chameleon 🦎
 Game status: **ongoing**""")
             else:
-                await user.send(f"""__**{interaction.user.display_name}'s game**__
+                dm = await user.send(f"""__**{interaction.user.display_name}'s game**__
 The word is: {word}
 Game status: **ongoing**""")
             
             try:
                 response = (
                     supabase.table("users")
-                    .insert({"userid": user.id, "gameid": gameid, "is_chameleon": is_chameleon})
+                    .insert({"userid": user.id, "gameid": gameid, "is_chameleon": is_chameleon, "dm_id": dm.id})
                     .execute()
                 )
             except Exception as e:
@@ -181,14 +198,22 @@ Game status: **ongoing**""")
 @app_commands.allowed_contexts(private_channels=True)
 class StartGroup(app_commands.Group, name="start"):
     @app_commands.command(name="game", description="Start Chameleon game on Discord.")
-    @app_commands.describe(chameleon_count="Number of chameleons in the game (1-5)")
-    async def startgame_command(self, interaction: discord.Interaction, chameleon_count: int = 1):
+    @app_commands.describe(chameleon_count="Number of chameleons in the game (1-5)", rounds="Maximum number of rounds the game lasts. (Default: 2)")
+    async def startgame_command(self, interaction: discord.Interaction, chameleon_count: int = 1, rounds: int = 2):
         if chameleon_count > 5:
             await interaction.response.send_message("Woah there! That's too many cold-blooded reptiles!",ephemeral=True)
             return
         
         if chameleon_count <= 0:
             await interaction.response.send_message(f"What? You can't have... {chameleon_count} chameleons...?",ephemeral=True)
+            return
+        
+        if rounds > 5:
+            await interaction.response.send_message("Can't have more than 5 rounds.",ephemeral=True)
+            return
+        
+        if rounds <= 0:
+            await interaction.response.send_message(f"What? You can't have... {rounds} rounds...?",ephemeral=True)
             return
 
         response = (
@@ -202,12 +227,11 @@ class StartGroup(app_commands.Group, name="start"):
             await interaction.response.send_message("You must end your current game before hosting a new one!",ephemeral=True)
             return
 
-        await interaction.response.send_message(f"Selecting players for a {chameleon_count}-chameleon game...",view=MyView(chameleon_count=chameleon_count),ephemeral=True)
+        await interaction.response.send_message(f"Selecting players for a {chameleon_count}-chameleon game...\nMaximum rounds: {rounds}",view=MyView(rounds=rounds,chameleon_count=chameleon_count),ephemeral=True)
 
     @app_commands.command(name="mystery-game", description="Start a game with a mystery number of chameleons.")
-    @app_commands.describe(minimum="Minimum number of chameleons")
-    @app_commands.describe(maximum="Maximum number of chameleons")
-    async def startmysterygame_command(self, interaction: discord.Interaction, minimum: int, maximum: int):
+    @app_commands.describe(minimum="Minimum number of chameleons",maximum="Maximum number of chameleons",rounds="Maximum number of rounds the game lasts. (Default: 2)")
+    async def startmysterygame_command(self, interaction: discord.Interaction, minimum: int, maximum: int, rounds: int = 2):
         if maximum <= minimum:
             await interaction.response.send_message("Minimum must be lower than the maximum.",ephemeral=True)
             return
@@ -219,6 +243,14 @@ class StartGroup(app_commands.Group, name="start"):
         if minimum <= 0 or maximum <= 0:
             await interaction.response.send_message("You can't do that.",ephemeral=True)
             return
+        
+        if rounds > 5:
+            await interaction.response.send_message("Can't have more than 5 rounds.",ephemeral=True)
+            return
+        
+        if rounds <= 0:
+            await interaction.response.send_message(f"What? You can't have... {rounds} rounds...?",ephemeral=True)
+            return
 
         response = (
             supabase.table("games")
@@ -231,7 +263,7 @@ class StartGroup(app_commands.Group, name="start"):
             await interaction.response.send_message("You must end your current game before hosting a new one!",ephemeral=True)
             return
 
-        await interaction.response.send_message(f"Selecting players for chameleon game... ({minimum} to {maximum} chameleons)",view=MyView(chameleon_count=None,minimum=minimum,maximum=maximum),ephemeral=True)
+        await interaction.response.send_message(f"Selecting players for chameleon game... ({minimum} to {maximum} chameleons)\nMaximum rounds: {rounds}",view=MyView(rounds=rounds,chameleon_count=None,minimum=minimum,maximum=maximum),ephemeral=True)
 
 # @app_commands.guilds(discord.Object(id=guild.id))
 @app_commands.allowed_installs(users=True)
@@ -258,18 +290,21 @@ class EndGroup(app_commands.Group, name="end"):
 
         response = (
             supabase.table("users")
-            .select("userid, is_chameleon")
+            .select("userid, is_chameleon, dm_id")
             .eq("gameid", gameid)
             .execute()
         )
         
         users = []
         chameleon_mentions = []
+        dm_ids = []
 
         try:
             for entry in response.data:
                 userid = entry['userid']
                 is_chameleon = entry['is_chameleon']
+                dm_id = entry['dm_id']
+                dm_ids.append(dm_id)
 
                 user = bot.get_user(userid)
                 if not user:
@@ -307,15 +342,33 @@ class EndGroup(app_commands.Group, name="end"):
             .execute()
         )
 
-        for user in users:
-            dm_channel = user.dm_channel
+        response = (
+            supabase.table("played_words")
+            .delete()
+            .eq("gameid", gameid)
+            .execute()
+        )
+
+        for i,dm_id in enumerate(dm_ids):
+            channel = users[i].dm_channel
+    
+            if channel:
+                try:
+                    dm = await channel.fetch_message(int(dm_id))
+                    # print(f"{dm_id} found")
+                except discord.NotFound:
+                    # print(f"{dm_id} not found")
+                    continue
+                except discord.Forbidden:
+                    # print(f"{dm_id} forbidden")
+                    continue
+            else:
+                # print(f"{dm_id} channel not found")
+                continue
             
-            if dm_channel:
-                async for message in dm_channel.history(limit=50):
-                    if message.author == interaction.client.user:
-                        new_text = message.content.replace("\nGame status: **ongoing**","\nGame status: **ENDED**")
-                        await message.edit(content=new_text)
-                        break
+            if dm:
+                new_text = dm.content.replace("\nGame status: **ongoing**","\nGame status: **ENDED**")
+                await dm.edit(content=new_text)
         
         if poll_id:
             message = await interaction.channel.fetch_message(int(poll_id))
@@ -355,7 +408,7 @@ class PollGroup(app_commands.Group, name="poll"):
         poll_id = response.data[0]['poll_id']
 
         if poll_id:
-            await interaction.response.send_message("You already created a poll for this game. Use /poll close before creating a new poll.",ephemeral=True)
+            await interaction.response.send_message("You already created a poll for this game. Use `/poll close` before creating a new poll.",ephemeral=True)
             return
         
         await interaction.response.defer()
@@ -383,7 +436,7 @@ class PollGroup(app_commands.Group, name="poll"):
                 user = await bot.fetch_user(userid)
             my_poll.add_answer(text=user.display_name)
 
-        await interaction.followup.send(poll=my_poll)
+        await interaction.followup.send(f"-# GameID: {gameid}",poll=my_poll)
 
         message = await interaction.original_response()
 
@@ -436,6 +489,237 @@ class PollGroup(app_commands.Group, name="poll"):
         await interaction.response.send_message("Poll closed.", ephemeral=True)
         await interaction.delete_original_response()
 
+@app_commands.allowed_installs(users=True)
+@app_commands.allowed_contexts(private_channels=True)
+@bot.tree.command(name="play", description="Play a related word on your turn.")
+@app_commands.describe(related_word="Your word related to the actual word.")
+async def play_command(interaction: discord.Interaction, related_word: str, game_id: str = ""):
+    # await interaction.response.defer(ephemeral=True)
+    
+    if game_id == "":
+        response = (
+            supabase.table("users")
+            .select("gameid")
+            .eq("userid", interaction.user.id)
+            .execute()
+        )
+
+        if not response.data:
+            await interaction.response.send_message("You are not in any active Chameleon games. Use `/start game` or `/start mystery-game` to create a new game.", ephemeral=True)
+            return
+        
+        if len(response.data) > 1:
+            await interaction.response.send_message("You are in multiple games! Specify the GameID to `/play` on your turn.", ephemeral=True)
+            return
+
+        gameid = response.data[0]['gameid']
+    else:
+        gameid = game_id
+
+    try:
+        response = (
+            supabase.table("games")
+            .select("word, round, total_rounds, turn")
+            .eq("id", gameid)
+            .execute()
+        )
+    except:
+        await interaction.response.send_message("Could not find a game with that ID.", ephemeral=True)
+        return
+
+    if not response.data:
+        await interaction.response.send_message("Could not find a game with that ID.", ephemeral=True)
+        return
+    
+    turn = response.data[0]['turn']
+    word = response.data[0]['word']
+    round = response.data[0]['round']
+    total_rounds = response.data[0]['total_rounds']
+
+    if round > total_rounds:
+        await interaction.response.send_message("No more rounds remaining in this game.", ephemeral=True)
+        return
+
+    if interaction.user.id != int(turn):
+        await interaction.response.send_message("It's not your turn!", ephemeral=True)
+        return    
+
+    if word.lower() == related_word.lower():
+        await interaction.response.send_message("You cannot play the same word as the actual word.", ephemeral=True)
+        return
+
+    response = (
+        supabase.table("played_words")
+        .select("*")
+        .eq("gameid", gameid)
+        .ilike("word", related_word)
+        .execute()
+    )
+
+    if response.data:
+        await interaction.response.send_message("Someone already played that word!", ephemeral=True)
+        return
+
+    response = (
+        supabase.table("played_words")
+        .insert({"userid": interaction.user.id, "gameid": gameid, "word": related_word})
+        .execute()
+    )
+
+    await interaction.response.send_message(f"{interaction.user.display_name} played: {related_word}")
+
+    response = (
+        supabase.table("users")
+        .select("userid")
+        .eq("gameid", gameid)
+        .execute()
+    )
+
+    user_ids = []
+    player_index: int
+
+    for i,entry in enumerate(response.data):
+        userid = entry['userid']
+        user_ids.append(userid)
+        if int(userid) == interaction.user.id:
+            player_index = i
+    
+    if player_index == len(user_ids) - 1:
+        new_round = round + 1
+        new_turn = user_ids[0]
+    else:
+        new_round = round
+        new_turn = user_ids[player_index+1]
+    
+    response = (
+        supabase.table("games")
+        .update({"round": new_round, "turn": new_turn})
+        .eq("id", gameid)
+        .execute()
+    )
+    
+    if new_round > total_rounds:
+        await interaction.followup.send(f"# All rounds completed!\nUse `/summarise` to get a summary of the game, `/poll create` to vote out the chameleon, or `/end game` to reveal the chameleon.\n-# GameID: {gameid}")
+        return
+    
+    if new_round > round:
+        await interaction.followup.send(f"""===============
+# Round {new_round}/{total_rounds}
+===============
+-# GameID: {gameid}""")
+
+    user = bot.get_user(new_turn)
+    if not user:
+        user = await bot.fetch_user(new_turn)
+    
+    await interaction.followup.send(f"{user.mention}, {random.choice(turn_phrases)}")    
+
+@app_commands.allowed_installs(users=True)
+@app_commands.allowed_contexts(private_channels=True)
+@bot.tree.command(name="summarise", description="Summarise the words players have played in an on-going game.")
+async def summarise_command(interaction: discord.Interaction, game_id: str = ""):
+    # await interaction.response.defer(ephemeral=True)
+    
+    if game_id == "":
+        response = (
+            supabase.table("users")
+            .select("gameid")
+            .eq("userid", interaction.user.id)
+            .execute()
+        )
+
+        if not response.data:
+            await interaction.response.send_message("You are not in any active games. Use `/start game` or `/start mystery-game` to create a new game.", ephemeral=True)
+            return
+        
+        if len(response.data) > 1:
+            await interaction.response.send_message("You are in multiple games! Specify the GameID to `/summarise` a specific game.", ephemeral=True)
+            return
+
+        gameid = response.data[0]['gameid']
+    else:
+        gameid = game_id
+
+    try:
+        response = (
+            supabase.table("games")
+            .select("round, total_rounds, turn")
+            .eq("id", gameid)
+            .execute()
+        )
+    except:
+        await interaction.response.send_message("Could not find a game with that ID.", ephemeral=True)
+        return
+
+    if not response.data:
+        await interaction.response.send_message("Could not find a game with that ID.", ephemeral=True)
+        return
+    
+    turn = response.data[0]['turn']
+    round = response.data[0]['round']
+    total_rounds = response.data[0]['total_rounds']
+    player_turn = ""
+
+    response = (
+        supabase.table("users")
+        .select("userid")
+        .eq("gameid", gameid)
+        .execute()
+    )
+
+    user_names = []
+
+    for entry in response.data:
+        userid = entry['userid']
+        user = bot.get_user(userid)
+        if not user:
+            user = await bot.fetch_user(userid)
+        user_names.append(user.display_name)
+        if int(userid) == int(turn):
+            player_turn = user.display_name
+    
+    if round > total_rounds:
+        player_turn = "(GAME OVER)"
+
+    all_names = ', '.join(user_names)
+    user_count = len(user_names)
+
+    response = (
+        supabase.table("played_words")
+        .select("word")
+        .eq("gameid", gameid)
+        .execute()
+    )
+
+    all_words = []
+    if response.data:
+        i = 1
+        this_round = 1
+        for entry in response.data:
+            word = entry['word']
+
+            if len(all_words) < this_round:
+                all_words.append([])
+            
+            all_words[this_round-1].append(word)
+            
+            i += 1
+            if i > user_count:
+                i = 1
+                this_round += 1
+
+    round_summary = ""
+    for r,words in enumerate(all_words):
+        round_summary = f"{round_summary}\n\n__**Round {r+1}**__"
+        for i,word in enumerate(words):
+            name = user_names[i]
+            round_summary = f"{round_summary}\n{name}: {word}"
+    
+    await interaction.response.send_message(f"""-# GameID: {gameid}
+**Order of play**: {all_names}
+**Total rounds**: {total_rounds}{round_summary}
+
+**Current turn**: {player_turn}""")
 
 bot.tree.add_command(StartGroup())
 bot.tree.add_command(EndGroup())
