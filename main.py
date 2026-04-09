@@ -145,7 +145,9 @@ Order of play: {all_mentions}
 # Round 1/{self.rounds}
 ===============
 
-{players[0].mention}, {random.choice(turn_phrases)}""")
+{players[0].mention}, {random.choice(turn_phrases)}
+
+-# Use `/play` to play your word.""")
         else:
             if count > 1:
                 thing = "chameleons"
@@ -160,7 +162,9 @@ Order of play: {all_mentions}
 # Round 1/{self.rounds}
 ===============
 
-{players[0].mention}, {random.choice(turn_phrases)}""")
+{players[0].mention}, {random.choice(turn_phrases)}
+
+-# Use `/play` to play your word.""")
 
         chameleon = random.sample(players, count)
         
@@ -172,10 +176,12 @@ Order of play: {all_mentions}
                 else:
                     prefix = "the"
                 dm = await user.send(f"""__**{interaction.user.display_name}'s game**__
+-# GameID: {gameid}
 You are {prefix} chameleon 🦎
 Game status: **ongoing**""")
             else:
                 dm = await user.send(f"""__**{interaction.user.display_name}'s game**__
+-# GameID: {gameid}
 The word is: {word}
 Game status: **ongoing**""")
             
@@ -612,7 +618,7 @@ async def play_command(interaction: discord.Interaction, related_word: str, game
     if not user:
         user = await bot.fetch_user(new_turn)
     
-    await interaction.followup.send(f"{user.mention}, {random.choice(turn_phrases)}")    
+    await interaction.followup.send(f"{user.mention}, {random.choice(turn_phrases)}\n\n-# Use `/play` to play your word.")    
 
 @app_commands.allowed_installs(users=True)
 @app_commands.allowed_contexts(private_channels=True)
