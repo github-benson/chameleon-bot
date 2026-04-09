@@ -624,7 +624,7 @@ async def play_command(interaction: discord.Interaction, related_word: str, game
 @app_commands.allowed_contexts(private_channels=True)
 @bot.tree.command(name="summarise", description="Summarise the words players have played in an on-going game.")
 async def summarise_command(interaction: discord.Interaction, game_id: str = ""):
-    # await interaction.response.defer(ephemeral=True)
+    await interaction.response.defer(ephemeral=True)
     
     if game_id == "":
         response = (
@@ -635,11 +635,11 @@ async def summarise_command(interaction: discord.Interaction, game_id: str = "")
         )
 
         if not response.data:
-            await interaction.response.send_message("You are not in any active games. Use `/start game` or `/start mystery-game` to create a new game.", ephemeral=True)
+            await interaction.followup.send("You are not in any active games. Use `/start game` or `/start mystery-game` to create a new game.", ephemeral=True)
             return
         
         if len(response.data) > 1:
-            await interaction.response.send_message("You are in multiple games! Specify the GameID to `/summarise` a specific game.", ephemeral=True)
+            await interaction.followup.send("You are in multiple games! Specify the GameID to `/summarise` a specific game.", ephemeral=True)
             return
 
         gameid = response.data[0]['gameid']
@@ -654,11 +654,11 @@ async def summarise_command(interaction: discord.Interaction, game_id: str = "")
             .execute()
         )
     except:
-        await interaction.response.send_message("Could not find a game with that ID.", ephemeral=True)
+        await interaction.followup.send("Could not find a game with that ID.", ephemeral=True)
         return
 
     if not response.data:
-        await interaction.response.send_message("Could not find a game with that ID.", ephemeral=True)
+        await interaction.followup.send("Could not find a game with that ID.", ephemeral=True)
         return
     
     turn = response.data[0]['turn']
@@ -721,7 +721,7 @@ async def summarise_command(interaction: discord.Interaction, game_id: str = "")
             name = user_names[i]
             round_summary = f"{round_summary}\n{name}: {word}"
     
-    await interaction.response.send_message(f"""-# GameID: {gameid}
+    await interaction.followup.send(f"""-# GameID: {gameid}
 **Order of play**: {all_names}
 **Total rounds**: {total_rounds}{round_summary}
 
