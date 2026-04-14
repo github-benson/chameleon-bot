@@ -9,6 +9,8 @@ import random
 from supabase import create_client, Client
 import re
 from datetime import timedelta
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from threading import Thread
 
 load_dotenv()
 
@@ -18,7 +20,7 @@ url: str = os.getenv("SUPABASE_URL")
 key: str = os.getenv("SUPABASE_KEY")
 supabase: Client = create_client(url, key)
 
-handler = logging.FileHandler(filename='discord.log',encoding='utf-8',mode='w')
+handler = logging.StreamHandler()
 intents = discord.Intents.default()
 intents.message_content = True
 intents.members = True
@@ -31,6 +33,30 @@ try:
 except:
     guild = None
 
+health_host = os.getenv("HEALTHCHECK_HOST", "0.0.0.0")
+health_port = int(os.getenv("PORT", os.getenv("HEALTHCHECK_PORT", "8080")))
+
+
+class HealthcheckHandler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        if self.path in ("/", "/healthz"):
+            self.send_response(200)
+            self.send_header("Content-type", "text/plain; charset=utf-8")
+            self.end_headers()
+            self.wfile.write(b"ok")
+            return
+
+        self.send_response(404)
+        self.end_headers()
+
+    def log_message(self, format, *args):
+        return
+
+
+def start_healthcheck_server():
+    server = HTTPServer((health_host, health_port), HealthcheckHandler)
+    server.serve_forever()
+
 def parse_txt_file(filename):
     with open(filename, 'r', encoding='utf-8') as f:
         content = f.read()
@@ -38,10 +64,16 @@ def parse_txt_file(filename):
         words = [word.strip() for word in words if word.strip()]
         return words
 
+def parse_txt_file2(filename):
+    with open(filename, 'r') as f:
+        return f.read().splitlines()
+
 try:
     words = parse_txt_file("wordlist_private.txt")
 except:
     words = parse_txt_file("wordlist_example.txt")
+
+wordlists = [words, parse_txt_file2("pictionary.txt")]
 
 turn_phrases = ["you're up!","your go!","it's time!","👏 go go go!", "let's get this moving!","your word!","your turn!","what's your word?"]
 
@@ -59,6 +91,7 @@ class MyView(discord.ui.View):
     def __init__(self, rounds=int, chameleon_count=int|None, minimum=int, maximum=int):
         super().__init__()
         self.selected_players = None
+        self.wordlist = 1
         self.rounds = rounds
         self.chameleon_count = chameleon_count
         self.minimum = minimum
@@ -68,7 +101,12 @@ class MyView(discord.ui.View):
     async def select_callback(self, interaction, select):
         self.selected_players = select.values
         await interaction.response.defer()
-
+    
+    @discord.ui.select(options=[discord.SelectOption(label="Default", value=0), discord.SelectOption(label="Pictionary", value=1)], min_values=1, max_values=1, placeholder="Select a wordlist")
+    async def select2_callback(self, interaction, select):
+        self.wordlist = int(select.values[0])
+        await interaction.response.defer()
+    
     @discord.ui.button(label="Start the game!", style=discord.ButtonStyle.primary)
     async def start_callback(self, interaction, button):        
         players = self.selected_players
@@ -126,7 +164,8 @@ class MyView(discord.ui.View):
             await interaction.followup.send(f"{result} cannot be dm'd by the bot. (The bot does not share servers with them, or the user's dms are closed.)",ephemeral=True)
             return
         
-        word = random.choice(words)
+        wordlist = wordlists[self.wordlist]
+        word = random.choice(wordlist)
 
         response = (
             supabase.table("games")
@@ -500,8 +539,6 @@ class PollGroup(app_commands.Group, name="poll"):
 @bot.tree.command(name="play", description="Play a related word on your turn.")
 @app_commands.describe(related_word="Your word related to the actual word.")
 async def play_command(interaction: discord.Interaction, related_word: str, game_id: str = ""):
-    # await interaction.response.defer(ephemeral=True)
-    
     if game_id == "":
         response = (
             supabase.table("users")
@@ -550,10 +587,6 @@ async def play_command(interaction: discord.Interaction, related_word: str, game
         await interaction.response.send_message("It's not your turn!", ephemeral=True)
         return    
 
-    if word.lower() == related_word.lower():
-        await interaction.response.send_message("You cannot play the same word as the actual word.", ephemeral=True)
-        return
-
     response = (
         supabase.table("played_words")
         .select("*")
@@ -566,13 +599,15 @@ async def play_command(interaction: discord.Interaction, related_word: str, game
         await interaction.response.send_message("Someone already played that word!", ephemeral=True)
         return
 
+    await interaction.response.defer()
+    
     response = (
         supabase.table("played_words")
         .insert({"userid": interaction.user.id, "gameid": gameid, "word": related_word})
         .execute()
     )
 
-    await interaction.response.send_message(f"{interaction.user.display_name} played: {related_word}")
+    await interaction.followup.send(f"{interaction.user.display_name} played: {related_word}")
 
     response = (
         supabase.table("users")
@@ -741,4 +776,5 @@ async def sync(ctx):
     except Exception as e:
         print(f"Error syncing commands: {e}")
 
+Thread(target=start_healthcheck_server, daemon=True).start()
 bot.run(token, log_handler=handler, log_level=logging.DEBUG)
