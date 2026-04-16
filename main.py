@@ -335,7 +335,7 @@ class EndGroup(app_commands.Group, name="end"):
 
         response = (
             supabase.table("users")
-            .select("userid, is_chameleon, dm_id")
+            .select("userid, is_chameleon, dm_id, guess")
             .eq("gameid", gameid)
             .execute()
         )
@@ -343,19 +343,26 @@ class EndGroup(app_commands.Group, name="end"):
         users = []
         chameleon_mentions = []
         dm_ids = []
+        guesses = {}
+        ids_to_users = {}
 
         try:
             for entry in response.data:
                 userid = entry['userid']
                 is_chameleon = entry['is_chameleon']
                 dm_id = entry['dm_id']
+                guess = entry['guess']
                 dm_ids.append(dm_id)
+
+                if guess and len(guess) > 0:
+                    guesses[userid] = guess
 
                 user = bot.get_user(userid)
                 if not user:
                     user = await bot.fetch_user(userid)
                 if user:
                     users.append(user)
+                    ids_to_users[userid] = user
 
                     if is_chameleon:
                         chameleon_mentions.append(user.mention)
@@ -368,10 +375,21 @@ class EndGroup(app_commands.Group, name="end"):
             result = ", ".join(chameleon_mentions[:-1]) + ", and " + chameleon_mentions[-1] + " were the chameleons!"
         else:
             result = chameleon_mentions[0] + " was the chameleon!"
+        
+        final_text = f"""Game ended! The word was: {word}
+{result} 🦎🦎"""
 
-        phrase = random.choice(["Turns out","Woah!","Looks like","Haha, fair dinkums!","Would you look at that...","I'm speechless...","Well, well, well...","Huh,","Indeed,"])
-        await interaction.followup.send(f"""Game ended! The word was: {word}
-{phrase} {result} 🦎🦎""")
+        guesses_result = ""
+        if len(guesses) > 0:
+            for userid, guess in guesses.items():
+                user = ids_to_users.get(userid)
+                if user:
+                    guesses_result += f"Chameleon {user.mention} guessed: {guess}\n"
+
+        if guesses_result:
+            final_text = f"{final_text}\n\n{guesses_result}"
+        
+        await interaction.followup.send(final_text)
 
         response = (
             supabase.table("games")
@@ -640,7 +658,7 @@ async def play_command(interaction: discord.Interaction, related_word: str, game
     )
     
     if new_round > total_rounds:
-        await interaction.followup.send(f"# All rounds completed!\nUse `/summarise` to get a summary of the game, `/poll create` to vote out the chameleon, or `/end game` to reveal the chameleon.\n-# GameID: {gameid}")
+        await interaction.followup.send(f"# All rounds completed!\nUse `/summarise` to get a summary of the game, `/poll create` to vote out the chameleon, or `/reveal` to reveal the chameleon.\n-# GameID: {gameid}")
         return
     
     if new_round > round:
@@ -761,6 +779,170 @@ async def summarise_command(interaction: discord.Interaction, game_id: str = "")
 **Total rounds**: {total_rounds}{round_summary}
 
 **Current turn**: {player_turn}""")
+
+@app_commands.allowed_installs(users=True)
+@app_commands.allowed_contexts(private_channels=True)
+@bot.tree.command(name="reveal", description="Reveal the chameleon (without revealing the word).")
+async def reveal_command(interaction: discord.Interaction):
+    response = (
+        supabase.table("games")
+        .select("id, round, total_rounds, chameleon_revealed")
+        .eq("host", interaction.user.id)
+        .execute()
+    )
+    
+    if not response.data:
+        await interaction.response.send_message("You are not currently hosting an ongoing game!",ephemeral=True)
+        return
+    
+    gameid = response.data[0]['id']
+    chameleon_revealed = response.data[0]['chameleon_revealed']
+
+    if chameleon_revealed:
+        await interaction.response.send_message("You already revealed the chameleon for this game!",ephemeral=True)
+        return
+
+    await interaction.response.defer()
+
+    round = response.data[0]['round']
+    total_rounds = response.data[0]['total_rounds']
+
+    if round <= total_rounds:
+        await interaction.followup.send("The game is still ongoing! You can only reveal the chameleon after all rounds are completed.", ephemeral=True)
+        return
+    
+    response = (
+        supabase.table("users")
+        .select("userid")
+        .eq("gameid", gameid)
+        .eq("is_chameleon", True)
+        .execute()
+    )
+        
+    chameleon_mentions = []
+
+    try:
+        for entry in response.data:
+            userid = entry['userid']
+
+            user = bot.get_user(userid)
+            if not user:
+                user = await bot.fetch_user(userid)
+            if user:
+                chameleon_mentions.append(user.mention)
+    except Exception as e:
+        print({e})
+
+    if len(chameleon_mentions) == 2:
+        result = chameleon_mentions[0] + " and " + chameleon_mentions[1] + " were the chameleons!"
+        chameleon_word = "chameleons"
+    elif len(chameleon_mentions) > 1:
+        result = ", ".join(chameleon_mentions[:-1]) + ", and " + chameleon_mentions[-1] + " were the chameleons!"
+        chameleon_word = "chameleons"
+    else:
+        result = chameleon_mentions[0] + " was the chameleon!"
+        chameleon_word = "chameleon"
+    
+
+    phrase = random.choice(["Turns out","Woah!","Looks like","Haha, fair dinkums!","Would you look at that...","I'm speechless...","Well, well, well...","Huh,","Indeed,"])
+    phrase2 = random.choice(["It's not over yet!","The game is still on, though!","We've still got one more thing to do, though!","But we're not done just yet!","Wait up!","Hold on:"])
+    await interaction.followup.send(f"""{phrase} {result} 🦎🦎
+{phrase2} The {chameleon_word} can use their last chance to guess the word with `/guess`!""")
+    
+    response = (
+        supabase.table("games")
+        .update({"chameleon_revealed": True})
+        .eq("id", gameid)
+        .execute()
+    )
+
+@app_commands.allowed_installs(users=True)
+@app_commands.allowed_contexts(private_channels=True)
+@bot.tree.command(name="guess", description="Guess the word after being revealed as the chameleon.")
+@app_commands.describe(word="Your guess for the word.")
+async def guess_command(interaction: discord.Interaction, word: str, game_id: str = ""):
+    if game_id == "":
+        response = (
+            supabase.table("users")
+            .select("gameid")
+            .eq("userid", interaction.user.id)
+            .execute()
+        )
+
+        if not response.data:
+            await interaction.response.send_message("You are not in any active Chameleon games. Use `/start game` or `/start mystery-game` to create a new game.", ephemeral=True)
+            return
+        
+        if len(response.data) > 1:
+            await interaction.response.send_message("You are in multiple games! Specify the GameID to `/play` on your turn.", ephemeral=True)
+            return
+
+        gameid = response.data[0]['gameid']
+    else:
+        gameid = game_id
+
+    try:
+        response = (
+            supabase.table("games")
+            .select("round, total_rounds, chameleon_revealed")
+            .eq("id", gameid)
+            .execute()
+        )
+    except:
+        await interaction.response.send_message("Could not find a game with that ID.", ephemeral=True)
+        return
+
+    if not response.data:
+        await interaction.response.send_message("Could not find a game with that ID.", ephemeral=True)
+        return
+    
+    round = response.data[0]['round']
+    total_rounds = response.data[0]['total_rounds']
+    chameleon_revealed = response.data[0]['chameleon_revealed']
+
+    if round <= total_rounds:
+        await interaction.response.send_message("Wait for all rounds to finish first!", ephemeral=True)
+        return
+    
+    if not chameleon_revealed:
+        await interaction.response.send_message("The chameleon has not been revealed yet!", ephemeral=True)
+        return
+
+    response = (
+        supabase.table("users")
+        .select("is_chameleon, guess")
+        .eq("gameid", gameid)
+        .eq("userid", interaction.user.id)
+        .execute()
+    )
+    
+    if not response.data:
+        await interaction.response.send_message("An error occurred.", ephemeral=True)
+        return
+
+    is_chameleon = response.data[0]['is_chameleon']
+    guess = response.data[0]['guess']
+
+    if not is_chameleon:
+        await interaction.response.send_message("You are not a chameleon!", ephemeral=True)
+        return
+    
+    if guess:
+        verb = "changed their guess to"
+    else:
+        verb = "guessed"
+
+    await interaction.response.send_message(f"""Chameleon {interaction.user.display_name} {verb}: {word}
+If all chameleons have guessed, use `/end game` to end the game and reveal the word!""")
+    
+    response = (
+        supabase.table("users")
+        .update({"guess": word})
+        .eq("gameid", gameid)
+        .eq("userid", interaction.user.id)
+        .execute()
+    )
+
 
 bot.tree.add_command(StartGroup())
 bot.tree.add_command(EndGroup())
