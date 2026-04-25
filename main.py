@@ -11,6 +11,7 @@ import re
 from datetime import timedelta
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from threading import Thread
+import asyncio
 
 load_dotenv()
 
@@ -91,7 +92,7 @@ class MyView(discord.ui.View):
     def __init__(self, rounds=int, chameleon_count=int|None, minimum=int, maximum=int):
         super().__init__()
         self.selected_players = None
-        self.wordlist = 1
+        self.wordlist = 0
         self.rounds = rounds
         self.chameleon_count = chameleon_count
         self.minimum = minimum
@@ -109,7 +110,7 @@ class MyView(discord.ui.View):
     
     @discord.ui.button(label="Start the game!", style=discord.ButtonStyle.primary)
     async def start_callback(self, interaction, button):        
-        players = self.selected_players
+        players = self.selected_players or []
         random.shuffle(players)
 
         if len(players) < 3:
@@ -238,6 +239,190 @@ Game status: **ongoing**""")
         await interaction.response.defer()
         await interaction.delete_original_response()
 
+class UnscrambleView(discord.ui.View):
+    def __init__(self, rounds=int):
+        super().__init__()
+        self.selected_players = None
+        self.wordlist = 0
+        self.rounds = rounds
+
+    @discord.ui.select(cls=UserSelect, min_values=1, max_values=25, placeholder="Select players")
+    async def select_callback(self, interaction, select):
+        self.selected_players = select.values
+        await interaction.response.defer()
+    
+    @discord.ui.select(options=[discord.SelectOption(label="Default", value=0), discord.SelectOption(label="Pictionary", value=1)], min_values=1, max_values=1, placeholder="Select a wordlist")
+    async def select2_callback(self, interaction, select):
+        self.wordlist = int(select.values[0])
+        await interaction.response.defer()
+    
+    @discord.ui.button(label="Start the game!", style=discord.ButtonStyle.primary)
+    async def start_callback(self, interaction, button):        
+        players = self.selected_players or []
+        random.shuffle(players)
+
+        if len(players) < 1:
+            await interaction.response.send_message("Please select at least 1 player.", ephemeral=True)
+            return
+
+        for user in players:
+            if user.bot:
+                await interaction.response.send_message("Do not include bots in selected players.", ephemeral=True)
+                return
+        
+        await interaction.response.defer()
+        await interaction.delete_original_response()
+        
+        all_mentions = ' '.join([member.mention for member in players])
+        
+        wordlist = wordlists[self.wordlist]
+        word = random.choice(wordlist)
+        word2 = word.replace(" ", "").lower()
+        scrambled = ''.join(random.sample(word2, len(word2)))
+
+        embed = discord.Embed(
+            title=f"Unscramble the Word - Round 1/{self.rounds}",
+            description="*You have 45 seconds to guess the word.*\n*Use `/unscramble` to submit a guess.*",
+            color=discord.Color.blue()
+        )
+        embed.add_field(name="Scrambled word", value=f"`{scrambled}`", inline=False)
+        
+        response = (
+            supabase.table("unscramble-games")
+            .insert({"host": interaction.user.id, "word": word, "round": 1, "total_rounds": self.rounds, "wordlist": self.wordlist})
+            .execute()
+        )
+
+        gameid = response.data[0]['id']
+
+        embed.set_footer(text=f"GameID: {gameid}")
+
+        await interaction.followup.send(f"{interaction.user.display_name} has started a new game! {all_mentions}\n",embed=embed)
+
+        for user in players:
+            try:
+                response = (
+                    supabase.table("unscramble-users")
+                    .insert({"userid": user.id, "gameid": gameid})
+                    .execute()
+                )
+            except Exception as e:
+                print(f"An error occurred: {e}")
+        
+        await asyncio.sleep(10)
+
+        round = 1
+
+        response = (
+            supabase.table("unscramble-games")
+            .select("round")
+            .eq("id", gameid)
+            .execute()
+        )
+
+        if not response:
+            return
+        
+        if round != response.data[0]['round']:
+            return
+        
+        embed = discord.Embed(
+            description=f"No one guessed the word in time. The correct word was **{word}**.",
+            color=discord.Color.red()
+        )
+        
+        await interaction.followup.send(f"{interaction.user.display_name}'s game",embed=embed)
+
+        for i in range(10):
+            round += 1
+
+            if round > self.rounds:
+                response = (
+                    supabase.table("unscramble-users")
+                    .select("userid, wins")
+                    .eq("gameid", gameid)
+                    .execute()
+                )
+                user_wins = ""
+                for entry in response.data:
+                    userid = entry['userid']
+                    wins = entry['wins']
+
+                    user = bot.get_user(userid)
+                    if not user:
+                        user = await bot.fetch_user(userid)
+                    if user:
+                        user_wins += f"{user.display_name}: {wins}\n"
+                embed = discord.Embed(
+                    title=f"GAME OVER!",
+                    description="*All rounds of Unscramble the Word have been completed*",
+                    color=discord.Color.purple()
+                )
+                embed.add_field(name="Total wins", value=f"{user_wins}", inline=False)
+
+                await interaction.followup.send(f"{interaction.user.display_name}'s game",embed=embed)
+                response = (
+                    supabase.table("unscramble-games")
+                    .delete()
+                    .eq("host", interaction.user.id)
+                    .execute()
+                )
+                response = (
+                    supabase.table("unscramble-users")
+                    .delete()
+                    .eq("gameid", gameid)
+                    .execute()
+                )
+                return
+            
+            new_word = random.choice(wordlist)
+            new_word2 = new_word.replace(" ", "").lower()
+            scrambled = ''.join(random.sample(new_word2, len(new_word2)))
+
+            embed = discord.Embed(
+                title=f"Unscramble the Word - Round {round}/{self.rounds}",
+                description="*You have 45 seconds to guess the word.*\n*Use `/unscramble` to submit a guess.*",
+                color=discord.Color.blue()
+            )
+            embed.add_field(name="Scrambled word", value=f"`{scrambled}`", inline=False)
+            embed.set_footer(text=f"GameID: {gameid}")
+            
+            response = (
+                supabase.table("unscramble-games")
+                .update({"word": new_word, "round": round})
+                .eq("id", gameid)
+                .execute()
+            )
+
+            await interaction.followup.send(f"{interaction.user.display_name}'s game",embed=embed)
+
+            await asyncio.sleep(10)
+
+            response = (
+                supabase.table("unscramble-games")
+                .select("round")
+                .eq("id", gameid)
+                .execute()
+            )
+
+            if not response:
+                return
+            
+            if round != response.data[0]['round']:
+                return
+
+            embed = discord.Embed(
+                description=f"No one guessed the word in time. The correct word was **{new_word}**.",
+                color=discord.Color.red()
+            )
+
+            await interaction.followup.send(f"{interaction.user.display_name}'s game",embed=embed)
+
+    @discord.ui.button(label="Cancel", style=discord.ButtonStyle.danger)
+    async def cancel_callback(self, interaction, button):
+        await interaction.response.defer()
+        await interaction.delete_original_response()
+
 # @app_commands.guilds(discord.Object(id=guild.id))
 @app_commands.allowed_installs(users=True)
 @app_commands.allowed_contexts(private_channels=True)
@@ -309,6 +494,34 @@ class StartGroup(app_commands.Group, name="start"):
             return
 
         await interaction.response.send_message(f"Selecting players for chameleon game... ({minimum} to {maximum} chameleons)\nMaximum rounds: {rounds}",view=MyView(rounds=rounds,chameleon_count=None,minimum=minimum,maximum=maximum),ephemeral=True)
+    
+    @app_commands.command(name="unscramble-game", description="Race to unscramble a random word.")
+    @app_commands.describe(rounds="Number of words to unscramble. (Default: 1)")
+    async def startgame_command(self, interaction: discord.Interaction, rounds: int = 1):        
+        if rounds > 10:
+            await interaction.response.send_message("Can't have more than 10 rounds.",ephemeral=True)
+            return
+        
+        if rounds <= 0:
+            await interaction.response.send_message(f"What? You can't have... {rounds} rounds...?",ephemeral=True)
+            return
+
+        response = (
+            supabase.table("unscramble-games")
+            .select("id")
+            .eq("host", interaction.user.id)
+            .execute()
+        )
+
+        if response.data:
+            response = (
+                supabase.table("games")
+                .delete()
+                .eq("host", interaction.user.id)
+                .execute()
+            )
+
+        await interaction.response.send_message(f"Selecting players for an unscrambling game...\nRounds: {rounds}",view=UnscrambleView(rounds=rounds),ephemeral=True)
 
 # @app_commands.guilds(discord.Object(id=guild.id))
 @app_commands.allowed_installs(users=True)
@@ -440,6 +653,39 @@ class EndGroup(app_commands.Group, name="end"):
                 return
             
             await message.end_poll()
+    
+    @app_commands.command(name="unscramble-game", description="End an existing unscramble game.")
+    async def end_unscramble_command(self, interaction: discord.Interaction):
+        response = (
+            supabase.table("unscramble-games")
+            .select("id,word")
+            .eq("host", interaction.user.id)
+            .execute()
+        )
+
+        if not response.data:
+            await interaction.response.send_message("You are not currently hosting an ongoing game!",ephemeral=True)
+            return
+        
+        word = response.data[0]['word']
+
+        await interaction.response.send_message(f"{interaction.user.display_name} has ended their unscramble game. The word was: {word}")
+
+        gameid = response.data[0]['id']
+
+        response = (
+            supabase.table("unscramble-games")
+            .delete()
+            .eq("id", gameid)
+            .execute()
+        )
+
+        response = (
+            supabase.table("unscramble-users")
+            .delete()
+            .eq("gameid", gameid)
+            .execute()
+        )
 
 # @app_commands.guilds(discord.Object(id=guild.id))
 @app_commands.allowed_installs(users=True)
@@ -942,6 +1188,165 @@ If all chameleons have guessed, use `/end game` to end the game and reveal the w
         .eq("userid", interaction.user.id)
         .execute()
     )
+
+@app_commands.allowed_installs(users=True)
+@app_commands.allowed_contexts(private_channels=True)
+@bot.tree.command(name="unscramble", description="Guess the scrambled word.")
+@app_commands.describe(word="Your guess for the word.")
+async def unscramble_command(interaction: discord.Interaction, word: str, game_id: str = ""):
+    if game_id == "":
+        response = (
+            supabase.table("unscramble-users")
+            .select("gameid")
+            .eq("userid", interaction.user.id)
+            .execute()
+        )
+
+        if not response.data:
+            await interaction.response.send_message("You are not in any active unscramble games. Use `/start unscramble-game` to create a new game.", ephemeral=True)
+            return
+        
+        if len(response.data) > 1:
+            await interaction.response.send_message("You are in multiple unscramble games! Specify the GameID to `/play` on your turn.", ephemeral=True)
+            return
+
+        gameid = response.data[0]['gameid']
+    else:
+        gameid = game_id
+
+    try:
+        response = (
+            supabase.table("unscramble-games")
+            .select("round, total_rounds, word, wordlist")
+            .eq("id", gameid)
+            .execute()
+        )
+    except:
+        await interaction.response.send_message("Could not find a game with that ID.", ephemeral=True)
+        return
+
+    if not response.data:
+        await interaction.response.send_message("Could not find a game with that ID.", ephemeral=True)
+        return
+    
+    round = response.data[0]['round']
+    total_rounds = response.data[0]['total_rounds']
+    real_word = response.data[0]['word']
+    wordlist = wordlists[response.data[0]['wordlist']]
+
+    response = (
+        supabase.table("unscramble-users")
+        .select("wins")
+        .eq("gameid", gameid)
+        .eq("userid", interaction.user.id)
+        .execute()
+    )
+
+    wins = int(response.data[0]['wins'])
+    
+    if not response.data:
+        await interaction.response.send_message("An error occurred.", ephemeral=True)
+        return
+    
+    if real_word.lower() != word.lower():
+        phrase = random.choice(["INCORRECT!","WRONG!","NOT EVEN CLOSE!","NOPE!"])
+        await interaction.response.send_message(f"{interaction.user.display_name} guessed the word: {word}. {phrase}")
+        return
+        
+    await interaction.response.send_message(f"""Yes, the word was: **{real_word}!** {interaction.user.display_name} wins the round! 🎉🎉🎉""")
+    
+    response = (
+        supabase.table("unscramble-users")
+        .update({"wins": wins + 1})
+        .eq("gameid", gameid)
+        .eq("userid", interaction.user.id)
+        .execute()
+    )
+
+    for i in range(10):
+        round += 1
+
+        if round > total_rounds:
+            response = (
+                supabase.table("unscramble-users")
+                .select("userid, wins")
+                .eq("gameid", gameid)
+                .execute()
+            )
+            user_wins = ""
+            for entry in response.data:
+                userid = entry['userid']
+                wins = entry['wins']
+
+                user = bot.get_user(userid)
+                if not user:
+                    user = await bot.fetch_user(userid)
+                if user:
+                    user_wins += f"{user.display_name}: {wins}\n"
+            embed = discord.Embed(
+                title=f"GAME OVER!",
+                description="*All rounds of Unscramble the Word have been completed.*",
+                color=discord.Color.purple()
+            )
+            embed.add_field(name="Total wins", value=f"{user_wins}", inline=False)
+
+            await interaction.followup.send(f"{interaction.user.display_name}'s game",embed=embed)
+            response = (
+                supabase.table("unscramble-games")
+                .delete()
+                .eq("host", interaction.user.id)
+                .execute()
+            )
+            response = (
+                supabase.table("unscramble-users")
+                .delete()
+                .eq("gameid", gameid)
+                .execute()
+            )
+            return
+        
+        new_word = random.choice(wordlist)
+        new_word2 = new_word.replace(" ", "").lower()
+        scrambled = ''.join(random.sample(new_word2, len(new_word2)))
+
+        embed = discord.Embed(
+            title=f"Unscramble the Word - Round {round}/{total_rounds}",
+            description="*You have 45 seconds to guess the word.*\n*Use `/unscramble` to submit a guess.*",
+            color=discord.Color.blue()
+        )
+        embed.add_field(name="Scrambled word", value=f"`{scrambled}`", inline=False)
+        embed.set_footer(text=f"GameID: {gameid}")
+        
+        response = (
+            supabase.table("unscramble-games")
+            .update({"word": new_word, "round": round})
+            .eq("id", gameid)
+            .execute()
+        )
+
+        await interaction.followup.send(f"{interaction.user.display_name}'s game",embed=embed)
+
+        await asyncio.sleep(10)
+
+        response = (
+            supabase.table("unscramble-games")
+            .select("round")
+            .eq("id", gameid)
+            .execute()
+        )
+
+        if not response:
+            return
+        
+        if round != response.data[0]['round']:
+            return
+
+        embed = discord.Embed(
+            description=f"No one guessed the word in time. The correct word was **{new_word}**.",
+            color=discord.Color.red()
+        )
+
+        await interaction.followup.send(f"{interaction.user.display_name}'s game",embed=embed)
 
 
 bot.tree.add_command(StartGroup())
