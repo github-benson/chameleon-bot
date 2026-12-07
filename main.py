@@ -283,7 +283,7 @@ class UnscrambleView(discord.ui.View):
 
         if response.data:
             # delete old game
-            await finish_unscramble_game(interaction,response.data[0]['id'],"Host ended the game early")
+            await finish_unscramble_game(interaction,response.data[0]['id'],"Host ended the game early",interaction.user.display_name)
         
         all_mentions = ' '.join([member.mention for member in players])
         
@@ -355,7 +355,7 @@ class UnscrambleView(discord.ui.View):
             round += 1
 
             if round > self.rounds:
-                await finish_unscramble_game(interaction,gameid,"All rounds of Unscramble the Word have been completed")
+                await finish_unscramble_game(interaction,gameid,"All rounds of Unscramble the Word have been completed",interaction.user.display_name)
                 return
             
             new_word = random.choice(wordlist)
@@ -487,7 +487,7 @@ class StartGroup(app_commands.Group, name="start"):
     
     @app_commands.command(name="unscramble-game", description="Race to unscramble a random word.")
     @app_commands.describe(rounds="Number of words to unscramble. (Default: 1)")
-    async def startgame_command(self, interaction: discord.Interaction, rounds: int = 1):        
+    async def startunscramblegame_command(self, interaction: discord.Interaction, rounds: int = 1):        
         if rounds > 10:
             await interaction.response.send_message("Can't have more than 10 rounds.",ephemeral=True)
             return
@@ -514,7 +514,7 @@ class EndGroup(app_commands.Group, name="end"):
         if not response.data:
             await interaction.response.send_message("You are not currently hosting an ongoing game!",ephemeral=True)
             return
-        
+
         await interaction.response.defer()
 
         gameid = response.data[0]['id']
@@ -633,7 +633,7 @@ class EndGroup(app_commands.Group, name="end"):
     async def end_unscramble_command(self, interaction: discord.Interaction):
         response = (
             supabase.table("unscramble-games")
-            .select("id,word")
+            .select("id,word,host_name")
             .eq("host", interaction.user.id)
             .execute()
         )
@@ -643,7 +643,7 @@ class EndGroup(app_commands.Group, name="end"):
             return
         
         await interaction.response.defer()
-        await finish_unscramble_game(interaction,response.data[0]['id'],"Host ended the game early")
+        await finish_unscramble_game(interaction,response.data[0]['id'],"Host ended the game early",interaction,response.data[0]['host_name'])
 
 # @app_commands.guilds(discord.Object(id=guild.id))
 @app_commands.allowed_installs(users=True)
@@ -1248,7 +1248,7 @@ async def unscramble_command(interaction: discord.Interaction, word: str, game_i
         round += 1
 
         if round > total_rounds:
-            await finish_unscramble_game(interaction,gameid,"All rounds of Unscramble the Word have been completed")
+            await finish_unscramble_game(interaction,gameid,"All rounds of Unscramble the Word have been completed",host_name)
             return
         
         new_word: str = random.choice(wordlist)
@@ -1325,7 +1325,7 @@ def scramble(word: str):
             return scrambled
     return scrambled
 
-async def finish_unscramble_game(interaction: discord.Interaction, gameid: str, reason: str):
+async def finish_unscramble_game(interaction: discord.Interaction, gameid: str, reason: str, host_name: str):
     response = (
         supabase.table("unscramble-summary")
         .select("scrambled, word, solved_by")
@@ -1367,7 +1367,7 @@ async def finish_unscramble_game(interaction: discord.Interaction, gameid: str, 
     embed.add_field(name="Summary", value=f"{game_summary}", inline=False)
     embed.add_field(name="Total wins", value=f"{user_wins}", inline=False)
 
-    await interaction.followup.send(f"{interaction.user.display_name}'s game",embed=embed)
+    await interaction.followup.send(f"{host_name}'s game",embed=embed)
     response = (
         supabase.table("unscramble-games")
         .delete()
